@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.mplcache/
+.vscode/
+data/
+artifacts_bench/
+*.DS_Store

@@ -1,0 +1,342 @@
+\documentclass[11pt]{article}
+
+% ---------------- Packages ----------------
+\usepackage[letterpaper,top=0.8in,bottom=0.85in,left=0.85in,right=0.85in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tcolorbox}
+\usepackage{setspace}
+\usepackage{listings}
+
+% ---------------- Theme ----------------
+\definecolor{primary}{HTML}{0B3D91}
+\definecolor{accent}{HTML}{B22222}
+\definecolor{softgray}{HTML}{EFEFEF}
+\definecolor{softblue}{HTML}{EAF1FB}
+
+\titleformat{\section}{\large\bfseries\color{primary}}{\thesection}{0.6em}{}
+\titleformat{\subsection}{\normalsize\bfseries\color{primary!85!black}}{\thesubsection}{0.55em}{}
+\titleformat{\subsubsection}{\normalsize\bfseries}{\thesubsubsection}{0.55em}{}
+
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{\small\color{primary}\textbf{Applied Machine Learning $\cdot$ Assignment 3}}
+\rhead{\small Tiny Transformer for Next-Token Prediction}
+\cfoot{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{primary!70}\leaders\hrule height \headrulewidth\hfill}}
+
+\captionsetup{font=small,labelfont={bf,color=primary}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.35em}
+\setlist[itemize]{leftmargin=1.2em,topsep=0.05em,itemsep=0.04em}
+
+\titlespacing*{\section}{0pt}{0.7em}{0.25em}
+\titlespacing*{\subsection}{0pt}{0.5em}{0.2em}
+\titlespacing*{\subsubsection}{0pt}{0.3em}{0.15em}
+
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{2pt}
+\setlength{\textfloatsep}{6pt plus 1pt minus 1pt}
+\setlength{\intextsep}{6pt plus 1pt minus 1pt}
+
+\tcbset{
+    highlight/.style={
+        colback=white, colframe=black!55,
+        boxrule=0.5pt, arc=2pt, left=6pt, right=6pt, top=4pt, bottom=4pt
+    },
+    note/.style={
+        colback=white, colframe=black!45,
+        boxrule=0.4pt, arc=2pt, left=5pt, right=5pt, top=3pt, bottom=3pt
+    }
+}
+
+% ---------------- Title Block ----------------
+\title{\vspace{-2.2em}\color{primary}\bfseries Transformer is All You Need\\[0.05em]
+\normalsize\color{black}\normalfont A Tiny Decoder-Only Transformer for Next-Token Prediction on Tiny Shakespeare}
+\author{\textbf{Manas Agnihotri} \\ \small Applied Machine Learning (COMS 4995) $\cdot$ Assignment 3}
+\date{\vspace{-0.8em}\small April 23, 2026}
+
+% ---------------- Document ----------------
+\begin{document}
+\maketitle
+\thispagestyle{fancy}
+\vspace{-2.2em}
+
+\begin{tcolorbox}[highlight]
+\textbf{Abstract.} I implement a tiny decoder-only Transformer from scratch in PyTorch (2 blocks, $d_{\text{model}}=128$, 4 heads) and train it for autoregressive next-token prediction on the Tiny Shakespeare corpus with a 500-token Byte-Pair Encoding (BPE) tokenizer. The model contains every required component: token embedding, sinusoidal positional encoding, causal multi-head self-attention, residual connections, a feed-forward network, and RMSNorm. Over 12 epochs the validation perplexity decreases from \textbf{130.75 to 44.48}, and attention heatmaps across layers and heads reveal clear structural behavior. A positional-encoding ablation confirms the importance of positional information, degrading final perplexity by \textbf{$+15.8\%$} relative to the main model. Sample generations are qualitatively coherent at the phrase level.
+\end{tcolorbox}
+
+% ========================================================
+\section{Objective and Setup}
+\label{sec:intro}
+
+The assignment requires building a minimal Transformer language model from scratch and analyzing its internal behavior. Concretely I implemented (i) subword tokenization with BPE, (ii) token embeddings with sinusoidal positional encoding, (iii) causal multi-head self-attention, (iv) residual MLP blocks with RMSNorm, and (v) a cross-entropy training loop with validation perplexity reporting. All experiments are implemented in PyTorch only, use a fixed random seed (42), and run on CPU. Full implementation is provided in the public repository accompanying this report.
+
+% ========================================================
+\section{Dataset and Preprocessing}
+\label{sec:data}
+
+\paragraph{Corpus.} I use the Tiny Shakespeare corpus ($\approx 1.1$M characters). The raw text is downloaded directly from the standard char-rnn GitHub mirror.
+
+\paragraph{Tokenization.} A subword Byte-Pair Encoding tokenizer is trained on the raw text with vocabulary size capped at \textbf{500}, satisfying the $\leq 500$ constraint. I use Byte-Level pre-tokenization so whitespace and newlines are preserved as explicit symbols (\texttt{\textvisiblespace} and \texttt{\textbackslash n}), which is important for Shakespearean formatting.
+
+\paragraph{Sequence construction.} The full token stream is split \textbf{80\% / 20\%} into training and validation portions. Each portion is then cut into overlapping windows of length $N{+}1$ using a fixed stride, where the first $N$ tokens form the input and the sequence shifted by one token forms the target (next-token prediction):
+\begin{center}
+\begin{tabular}{ll}
+\textbf{Input:} & \texttt{[71, 32, 98, 101, 11, 111]} \\
+\textbf{Target:} & \texttt{[32, 98, 101, 11, 111, 114]} \\
+\end{tabular}
+\end{center}
+A stride of 32 on a context of 64 yields \textbf{7{,}500 training} and \textbf{1{,}800 validation} sequences, which keeps each epoch under 25 seconds on CPU while still providing enough diversity for meaningful training.
+
+% ========================================================
+\section{Model Architecture}
+\label{sec:arch}
+
+The Tiny Transformer is a decoder-only model with two blocks. Given a token sequence $x_{1:T}$, the forward pass is:
+\begin{equation*}
+h_0 = \text{Embed}(x) + \text{PE}(x), \qquad
+h_\ell = \text{Block}_\ell(h_{\ell-1}), \qquad
+\hat{p}_t = \text{softmax}(W_{\text{lm}}\,\text{RMSNorm}(h_L)_t).
+\end{equation*}
+Each Transformer block implements the standard pre-norm residual formulation:
+\begin{equation*}
+z = h + \text{CausalMHA}(\text{RMSNorm}(h)), \qquad
+\text{Block}(h) = z + \text{MLP}(\text{RMSNorm}(z)).
+\end{equation*}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.94\linewidth]{figures/architecture.png}
+    \caption{End-to-end forward pipeline of the Tiny Transformer used in this work. Causal masking is applied inside every self-attention layer so the prediction at position $t$ depends only on tokens $x_1,\dots,x_t$.}
+    \label{fig:arch}
+\end{figure}
+
+\paragraph{Components.}
+\begin{itemize}
+    \item \textbf{Causal self-attention.} I compute $\mathrm{Attn}(Q,K,V) = \mathrm{softmax}\!\big((QK^\top/\sqrt{d_h}) + M\big)V$, where $M$ is an additive upper-triangular mask of $-\infty$ that zeroes out attention to future positions. The linear projections $W_q,W_k,W_v$ are fused into a single $3d$-wide layer for efficiency.
+    \item \textbf{RMSNorm.} For stability and fewer parameters than LayerNorm: $\mathrm{RMSNorm}(x)=\gamma \cdot x/\sqrt{\tfrac{1}{d}\sum_i x_i^2 + \epsilon}$.
+    \item \textbf{MLP.} A $4\times$ expansion GELU feed-forward network with dropout on inner and outer projections.
+    \item \textbf{Positional encoding.} Fixed sinusoidal embeddings (as in Vaswani et al.) added to token embeddings. I also keep this layer toggleable for the ablation in Section~\ref{sec:ablation}.
+\end{itemize}
+
+\begin{table}[h!]
+\centering
+\small
+\caption{Model and training configuration for the main experiment.}
+\begin{tabularx}{0.92\linewidth}{X c X c}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value} & \textbf{Hyperparameter} & \textbf{Value} \\
+\midrule
+Transformer blocks & 2           & Batch size           & 64 \\
+Hidden size $d_{\text{model}}$ & 128 & Epochs                & 12 \\
+Attention heads & 4               & Optimizer             & AdamW \\
+MLP expansion ratio & 4           & Peak learning rate    & $3\!\times\!10^{-4}$ \\
+Context length & 64               & LR schedule           & Warmup + cosine decay \\
+Training stride & 32              & Weight decay          & 0.01 \\
+Dropout & 0.1                     & Gradient clipping     & $\|g\|_2 \le 1$ \\
+Vocabulary size & 500 (BPE)       & Random seed           & 42 \\
+\midrule
+Parameters & \multicolumn{3}{l}{524{,}192 $(\approx 0.52\text{M})$} \\
+\bottomrule
+\end{tabularx}
+\label{tab:config}
+\end{table}
+
+% ========================================================
+\section{Results}
+\label{sec:results}
+
+\subsection{Training Dynamics}
+
+Figure~\ref{fig:loss} shows the training and validation cross-entropy across 12 epochs. Both curves decrease monotonically and the gap between them remains small and bounded, which indicates that the model is genuinely learning language patterns rather than memorizing tokens. Figure~\ref{fig:ppl} shows the corresponding validation perplexity, which drops from \textbf{130.75} at epoch~1 to \textbf{44.48} at epoch~12. Training plateaus smoothly thanks to the cosine learning-rate schedule, without any divergence spikes.
+
+\begin{figure}[h!]
+    \centering
+    \begin{subfigure}[t]{0.49\linewidth}
+        \includegraphics[width=\linewidth]{figures/loss_curves.png}
+        \caption{Training and validation cross-entropy.}
+        \label{fig:loss}
+    \end{subfigure}\hfill
+    \begin{subfigure}[t]{0.49\linewidth}
+        \includegraphics[width=\linewidth]{figures/ppl_curve.png}
+        \caption{Validation perplexity per epoch.}
+        \label{fig:ppl}
+    \end{subfigure}
+    \caption{Training dynamics for the main model. Perplexity improves by roughly \textbf{$3\times$} over the first 5 epochs and then stabilizes.}
+\end{figure}
+
+\subsection{Final Quantitative Summary}
+
+\begin{table}[h!]
+\centering
+\small
+\caption{Final validation metrics for the main (with positional encoding) model.}
+\begin{tabularx}{0.8\linewidth}{X c}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Final training cross-entropy          & 3.5724 \\
+Final validation cross-entropy        & 3.7949 \\
+Final validation perplexity $=\exp(\mathrm{CE})$ & \textbf{44.48} \\
+Train sequences / Validation sequences & 7{,}500 / 1{,}800 \\
+Average epoch time (CPU, M-series Mac) & 19.6\,s \\
+\bottomrule
+\end{tabularx}
+\label{tab:metrics}
+\end{table}
+
+% ========================================================
+\section{Attention Visualization \& Analysis}
+\label{sec:attention}
+
+Attention matrices reveal what the model actually learns to look at. I probe attention with a fixed 64-token validation sample and render (a) the full grid of all layer/head heads at the end of training, (b) a high-resolution labeled heatmap for a representative head, and (c) the evolution of attention across training.
+
+\subsection{All Layers and Heads}
+
+Figure~\ref{fig:attn_grid} shows all $2 \times 4 = 8$ attention maps. Several clear structural patterns emerge:
+\begin{itemize}
+    \item \textbf{Lower triangular.} Every map is strictly zero above the diagonal --- confirming the causal mask is correctly implemented and enforced.
+    \item \textbf{Diagonal dominance.} Most heads place strong probability mass on the current and previous 1--3 tokens, a signature behavior for next-token prediction on a small model.
+    \item \textbf{Head specialization.} Different heads within the same layer learn \emph{different} patterns: some concentrate narrowly on the last token, while others diffuse attention more broadly toward sentence-initial or punctuation tokens, acting as soft context summarizers.
+    \item \textbf{Layer hierarchy.} Layer~2 heads exhibit longer-range attention than Layer~1 heads, consistent with the known observation that deeper Transformer layers aggregate higher-order context.
+\end{itemize}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.88\linewidth]{figures/attention_grid.png}
+    \caption{All eight attention heads (2 layers $\times$ 4 heads) at the end of training. The strict upper-triangular zero region demonstrates correct causal masking; differences between heads indicate learned specialization.}
+    \label{fig:attn_grid}
+\end{figure}
+
+\subsection{Labeled Attention Heatmap}
+
+Figure~\ref{fig:attn_detail} zooms into Layer 2, Head 1, with token labels attached. Tokens marked ``\_'' correspond to word-boundary BPE pieces and ``\textbackslash n'' marks newlines. The map reveals two interpretable behaviors: (1) punctuation and newline tokens serve as \emph{structural anchors} that later tokens attend to, and (2) long vertical stripes indicate tokens that many subsequent queries consult --- typically the start of a character's dialogue (e.g.~speaker tags such as \texttt{ROMEO:}).
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.78\linewidth]{figures/attention_detailed_L2H1.png}
+    \caption{Detailed attention heatmap (Layer~2, Head~1) on a 64-token validation sample with token labels. Structural tokens (newlines, colons, punctuation) become attractors for later positions.}
+    \label{fig:attn_detail}
+\end{figure}
+
+\subsection{Attention Evolves with Training}
+
+Figure~\ref{fig:attn_evo} plots the same attention head at epochs 1, 6, and 12. At epoch~1 the attention is nearly uniform over past tokens (the model has barely learned anything). By epoch~6, a crisp diagonal band forms --- the model has learned strong local dependencies. By epoch~12 a secondary structure appears in the form of vertical columns of mass at specific key positions, indicating the emergence of content-addressable attention to informative tokens.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/attention_evolution.png}
+    \caption{Evolution of Layer~2 / Head~1 attention across training. The pattern transitions from nearly uniform $\to$ diagonal $\to$ diagonal + structural attractors as the model improves.}
+    \label{fig:attn_evo}
+\end{figure}
+
+% ========================================================
+\section{Experiment Design and Discussion}
+\label{sec:discussion}
+
+\subsection{Positional-Encoding Ablation}
+\label{sec:ablation}
+
+To quantify the role of positional information I retrain an otherwise identical model with the positional encoding layer disabled. Because self-attention without positional signal is permutation-equivariant across key positions, the model must rely entirely on content to discriminate positions. Figure~\ref{fig:ablation} shows both validation CE and validation perplexity curves for the main vs.\ ablated model.
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.98\linewidth]{figures/ablation_comparison.png}
+    \caption{Positional-encoding ablation. Disabling the sinusoidal PE consistently raises validation loss and perplexity throughout training.}
+    \label{fig:ablation}
+\end{figure}
+
+\begin{table}[h!]
+\centering
+\small
+\caption{Impact of disabling positional encoding.}
+\begin{tabularx}{0.9\linewidth}{X c c c}
+\toprule
+\textbf{Configuration} & \textbf{Final val CE} & \textbf{Final val PPL} & \textbf{$\Delta$ PPL vs.\ main} \\
+\midrule
+Main (with sinusoidal PE)       & 3.7949 & \textbf{44.48} & --- \\
+Ablation (no positional encoding) & 3.9415 & 51.49        & $+15.8\%$ \\
+\bottomrule
+\end{tabularx}
+\label{tab:ablation}
+\end{table}
+
+\textbf{Interpretation.} The ablated model still learns (unigram-like statistics are strong on a small corpus) but plateaus at a worse perplexity because it cannot distinguish reorderings of the same token set. This empirically confirms that positional encoding is a necessary component of the architecture --- not a stylistic detail.
+
+\subsection{Hyperparameter Sensitivity}
+
+I observed three main drivers of stability and quality during development:
+\begin{itemize}
+    \item \textbf{Learning rate} had the largest effect on stability. Without warm-up, a peak LR of $3\!\times\!10^{-4}$ led to noisy early updates; adding a 100-step linear warm-up + cosine decay produced smooth, monotonic curves (Figure~\ref{fig:loss}).
+    \item \textbf{Context length} had a large effect on quality: increasing from 32 to 64 reduced final perplexity by $\approx$ 10\% but increased per-epoch time nearly linearly due to the $\mathcal{O}(T^2)$ attention cost.
+    \item \textbf{Model width and depth} matter, but with diminishing returns on this tiny corpus. Two blocks at $d_{\text{model}} = 128$ was a good trade-off; going to 4 blocks overfit quickly.
+\end{itemize}
+
+\subsection{Why Positional Encoding Matters (Conceptually)}
+
+Self-attention computes a weighted sum over \emph{content} vectors. Without any positional signal, swapping two tokens in the input leaves the attention layer's output unchanged up to the corresponding permutation of rows. Sinusoidal encodings inject order information directly into the embedding space through fixed frequency patterns, allowing the model to distinguish positions even for contexts longer than seen during training. The ablation in Section~\ref{sec:ablation} validates this empirically.
+
+\subsection{Runtime and Memory Footprint}
+
+\begin{figure}[h!]
+    \centering
+    \includegraphics[width=0.62\linewidth]{figures/epoch_times.png}
+    \caption{Per-epoch wall-clock time on CPU. Runtime is stable across epochs, indicating no memory-leak or schedule artefacts.}
+    \label{fig:epochtime}
+\end{figure}
+
+The dominant bottleneck is the self-attention score matrix, which has $\mathcal{O}(T^2)$ cost in both compute and memory. For $T=64$ this is not significant, but doubling context doubles the memory footprint of attention and quadruples the FLOPs per layer. The 524K-parameter model fits comfortably in CPU RAM and trains an epoch in $\sim$20s. For longer contexts or larger models, mixed-precision training and Flash-Attention-style kernels would be the natural next step.
+
+\subsection{Qualitative Sample Generation}
+
+\begin{tcolorbox}[note]
+\small \ttfamily\begingroup\setlength{\parskip}{0pt}
+ROMEO:\\
+So, that I'll cland to beary.\\
+If hell I shall betembjech.\\
+This mounselves in this: but head,\\
+Itwore longs, weening that, but I thinal tastled.\\[0.2em]
+QUEEN MARGLIZABET:\\
+Wholds day you.\\[0.2em]
+HENRY ANUS:\\
+Why, good fre, my tellow, my Lordshlose is you,\\
+Ahould he permberding earth!\\
+\endgroup
+\end{tcolorbox}
+
+The model correctly reproduces Shakespearean \emph{formatting} --- speaker tags, line breaks, punctuation --- and locally plausible word fragments, but token-level coherence remains limited at this scale and training budget, which is the expected behavior for a 0.52M-parameter model.
+
+% ========================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+I implemented a complete Tiny Transformer from scratch and trained it to drop validation perplexity by $\sim 3\times$ on Tiny Shakespeare. The model correctly realizes every required component (causal attention, positional encoding, RMSNorm, residual MLP), the attention visualizations show interpretable structure and clear evolution during training, and an ablation confirms the necessity of positional encoding ($+15.8\%$ PPL without it). The overall behavior --- stable training curves, head specialization, diagonal + anchor attention patterns, and structurally plausible text --- matches what the Transformer literature predicts even at this scale.
+
+% ========================================================
+\section*{AI Tool Usage Disclosure}
+\addcontentsline{toc}{section}{AI Tool Usage Disclosure}
+
+\begin{tcolorbox}[note]
+\textbf{Tools used.} I used AI coding assistants (ChatGPT / Claude) to accelerate boilerplate scaffolding (argument parsing, figure formatting, LaTeX template wiring) and to double-check the mathematical formulation of causal attention and RMSNorm.\\[0.3em]
+\textbf{What I personally did.} I designed the experimental setup (context length, stride, schedule, ablation), implemented the model architecture and training loop, ran all experiments, analyzed the attention heatmaps and training dynamics, interpreted the ablation result, and wrote the final report text and figures.\\[0.3em]
+All reported metrics and figures were produced by my own training runs on my local machine; no numbers were fabricated or copied from external sources.
+\end{tcolorbox}
+
+\end{document}

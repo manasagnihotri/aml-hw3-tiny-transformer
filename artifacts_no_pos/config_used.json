@@ -1,0 +1,29 @@
+{
+  "seed": 42,
+  "vocab_size": 500,
+  "context_len": 64,
+  "stride": 32,
+  "batch_size": 64,
+  "epochs": 8,
+  "lr": 0.0003,
+  "weight_decay": 0.01,
+  "warmup_steps": 100,
+  "d_model": 128,
+  "n_heads": 4,
+  "n_layers": 2,
+  "mlp_ratio": 4,
+  "dropout": 0.1,
+  "num_workers": 0,
+  "data_path": "data/tiny_shakespeare.txt",
+  "tokenizer_path": "artifacts/tokenizer.json",
+  "output_dir": "artifacts_no_pos",
+  "generate_tokens": 200,
+  "generation_prompt": "ROMEO:",
+  "use_positional_encoding": false,
+  "attn_snapshot_epochs": [
+    0,
+    5,
+    11
+  ],
+  "experiment_name": "no_pos"
+}
